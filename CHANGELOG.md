@@ -6,6 +6,10 @@ All notable changes are documented here. Format based on
 
 ## [Unreleased]
 
+### Added (Windows)
+- **Pull request reviews** (GitHub): read the changes, comment on lines, approve or request changes, and ask people to review.
+- An installer (`setup.exe`) in each release, next to the portable zip.
+
 ## [0.2.4] - 2026-11-28
 
 ### Added (macOS)

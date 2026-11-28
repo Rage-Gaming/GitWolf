@@ -402,8 +402,17 @@ Rail: each repository's tile shows the result of its checked-out commit in the t
 - Detail pane: **Merge** menu (merge commit / squash / rebase) with a confirmation, disabled for drafts;
   **Close** / **Reopen**; **Labels** menu with checkmarks (GitHub, GitLab); a **Conversation** with the
   comments (Markdown, GitLab system notes hidden) and a comment box (⌘↩).
+- **Review changes** (Windows only so far; GitHub, signed in): the changed files with their diffs, the
+  last three reviews and the existing line comments (comments whose line has since changed are listed
+  above the file). Choosing a line writes a comment on it; comments stay unsent, per pull request and
+  until the app closes, and are dropped with a notice when new commits arrive. **Submit review**
+  (Comment / Approve / Request changes, with a summary) asks first and sends everything in one request
+  for the commit that was read; "Request changes" needs a summary. **Reviewers** menu asks or withdraws
+  people (teams aren't listed; the first 100 assignable users). Files without a text patch (binary, too
+  large) say so; at most 1000 files, comments or reviews are read and 5000 lines of a file shown.
 - Not supported: reopening a declined Bitbucket PR, labels on Gitea (they need ids), rebase on GitLab,
-  anything for Azure DevOps, assignees and formal reviews.
+  anything for Azure DevOps, assignees, reviews on providers other than GitHub, multi-line comments and
+  replies to a comment.
 
 ## 9. Keyboard shortcuts (macOS; map ⌘ to Ctrl on Windows/Linux)
 
