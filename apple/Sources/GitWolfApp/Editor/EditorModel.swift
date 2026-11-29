@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import GitWolfCore
 import Observation
@@ -60,6 +61,8 @@ final class EditorModel {
     var cursor = (line: 1, column: 1)
     var quickOpenRequested = false
     var requestClose: String?
+    var settingsRequested = false
+    var searchRequested = false
 
     struct Row: Identifiable {
         let node: FileNode
@@ -269,6 +272,18 @@ final class EditorModel {
         }
     }
 
+    func saveCurrent() { if let path = selected { Task { await save(path) } } }
+    func selectTab(offset: Int) {
+        guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == selected }) else { return }
+        selected = tabs[(index + offset + tabs.count) % tabs.count].id
+    }
+    func closeCurrent() { requestClose = selected }
+    func command(_ id: String) { host.command(id) }
+    func togglePreview() {
+        guard let tab = current, tab.hasPreview else { return }
+        setMode(tab.mode == .preview ? .edit : .preview, for: tab.id)
+    }
+
     func saveAll() async {
         for tab in dirtyTabs { await save(tab.id) }
     }
@@ -338,4 +353,8 @@ final class EditorModel {
         if name.hasPrefix(needle) { score += 20 }
         return score
     }
+}
+
+extension FocusedValues {
+    @Entry var editor: EditorModel?
 }

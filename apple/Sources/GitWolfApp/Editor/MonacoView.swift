@@ -56,6 +56,7 @@ final class MonacoHost: NSObject, WKNavigationDelegate {
     func markSaved(_ path: String) { run("gw.markSaved(\(Self.json(path)))") }
     func replace(_ path: String, text: String) { run("gw.replace(\(Self.json(path)),\(Self.json(text)))") }
     func focus() { run("gw.focus()") }
+    func command(_ id: String) { run("gw.command(\(Self.json(id)))") }
 
     func text(_ path: String) async -> String? {
         guard ready else { return nil }

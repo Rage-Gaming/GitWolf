@@ -40,6 +40,9 @@ struct EditorWindowView: View {
         .frame(minWidth: 820, minHeight: 500)
         .navigationTitle("\(model.title) • GitWolf IDE")
         .task { await model.reload() }
+        .focusedSceneValue(\.editor, model)
+        .onChange(of: model.settingsRequested) { _, value in if value { showWelcome = true; model.settingsRequested = false } }
+        .onChange(of: model.searchRequested) { _, value in if value { searchFocused = true; model.searchRequested = false } }
         .onChange(of: model.quickOpenRequested) { _, value in if value { quickOpen = true; model.quickOpenRequested = false } }
         .onChange(of: model.requestClose) { _, path in if let path { requestClose(path); model.requestClose = nil } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -60,22 +63,6 @@ struct EditorWindowView: View {
             Button("Don’t Save", role: .destructive) { if let path = closing { model.close(path) }; closing = nil }
             Button("Cancel", role: .cancel) { closing = nil }
         }
-        .background {
-            Group {
-                Button("") { if let path = model.selected { Task { await model.save(path) } } }.keyboardShortcut("s", modifiers: .command)
-                Button("") { Task { await model.saveAll() } }.keyboardShortcut("s", modifiers: [.command, .option])
-                Button("") { quickOpen = true }.keyboardShortcut("p", modifiers: .command)
-                Button("") { searchFocused = true }.keyboardShortcut("f", modifiers: [.command, .shift])
-                Button("") { if let path = model.selected { requestClose(path) } }.keyboardShortcut("w", modifiers: [.command, .option])
-                Button("") { toggleMode() }.keyboardShortcut("v", modifiers: [.command, .shift])
-            }
-            .opacity(0).allowsHitTesting(false)
-        }
-    }
-
-    private func toggleMode() {
-        guard let tab = model.current, tab.hasPreview else { return }
-        model.setMode(tab.mode == .preview ? .edit : .preview, for: tab.id)
     }
 
     private func requestClose(_ path: String) {
@@ -245,11 +232,8 @@ struct EditorWindowView: View {
             }
             Spacer(minLength: 0)
             if let tab = model.current, tab.hasPreview {
-                Picker("", selection: Binding(get: { tab.mode }, set: { model.setMode($0, for: tab.id) })) {
-                    Image(systemName: "eye").tag(EditorTab.Mode.preview).help("Preview (⇧⌘V)")
-                    Image(systemName: "pencil").tag(EditorTab.Mode.edit).help("Edit (⇧⌘V)")
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 84).padding(.trailing, 10)
+                ModeSwitch(mode: tab.mode) { model.setMode($0, for: tab.id) }
+                    .padding(.trailing, 6)
             }
         }
         .padding(.horizontal, 6)
@@ -371,29 +355,62 @@ private struct QuickOpenSheet: View {
 
     private var matches: [String] { model.quickOpenMatches(text) }
 
+    private var settings: EditorSettings { EditorSettings.shared }
+
     var body: some View {
         VStack(spacing: 0) {
-            TextField("Go to file", text: $text)
-                .textFieldStyle(.plain).font(.title3).padding(14).focused($focused)
-                .onSubmit { open(selection ?? matches.first) }
-                .onChange(of: text) { _, _ in selection = matches.first }
-                .onKeyPress(.downArrow) { move(1); return .handled }
-                .onKeyPress(.upArrow) { move(-1); return .handled }
-                .onKeyPress(.escape) { isPresented = false; return .handled }
-            Divider()
-            List(matches, id: \.self, selection: $selection) { path in
-                HStack {
-                    Text((path as NSString).lastPathComponent).fontWeight(.medium)
-                    Text((path as NSString).deletingLastPathComponent).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .tag(path)
-                .contentShape(Rectangle())
-                .onTapGesture { open(path) }
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                TextField("Go to file", text: $text)
+                    .textFieldStyle(.plain).font(.system(size: 15)).focused($focused)
+                    .onSubmit { open(selection ?? matches.first) }
+                    .onChange(of: text) { _, _ in selection = matches.first }
+                    .onKeyPress(.downArrow) { move(1); return .handled }
+                    .onKeyPress(.upArrow) { move(-1); return .handled }
+                    .onKeyPress(.escape) { isPresented = false; return .handled }
             }
-            .listStyle(.plain)
+            .padding(.horizontal, 14).frame(height: 38)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+            .padding(12)
+            HStack(spacing: 6) {
+                Text("FILES").font(.system(size: 10.5, weight: .semibold)).tracking(0.6).foregroundStyle(.secondary)
+                Text("\(matches.count)").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.08), in: Capsule())
+                Spacer()
+            }
+            .padding(.horizontal, 20).padding(.bottom, 4)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(matches, id: \.self) { path in
+                            row(path)
+                        }
+                    }
+                    .padding(.horizontal, 6).padding(.bottom, 8)
+                }
+                .onChange(of: selection) { _, value in if let value { proxy.scrollTo(value) } }
+            }
         }
-        .frame(width: 560, height: 380)
+        .frame(width: 560, height: 420)
+        .background(Color(nsColor: settings.theme.windowColor))
         .onAppear { focused = true; selection = matches.first }
+    }
+
+    private func row(_ path: String) -> some View {
+        let folder = (path as NSString).deletingLastPathComponent
+        return HStack(spacing: 8) {
+            PackIcon(pack: settings.iconPack, path: path, isFolder: false)
+            Text((path as NSString).lastPathComponent).lineLimit(1)
+            if !folder.isEmpty {
+                Text(folder).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 10).frame(height: 28)
+        .modifier(RowHighlight(selected: selection == path, fill: Theme.brand.opacity(0.16)))
+        .id(path)
+        .contentShape(Rectangle())
+        .onTapGesture { open(path) }
     }
 
     private func move(_ delta: Int) {
@@ -544,3 +561,40 @@ private struct SnapshotProbe: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {}
 }
 #endif
+
+private struct ModeSwitch: View {
+    let mode: EditorTab.Mode
+    let select: (EditorTab.Mode) -> Void
+    @Namespace private var pill
+    @State private var hovered: EditorTab.Mode?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment(.preview, "Preview", "eye")
+            segment(.edit, "Edit", "pencil")
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+        .help("Switch between preview and edit (⇧⌘V)")
+    }
+
+    private func segment(_ value: EditorTab.Mode, _ title: String, _ icon: String) -> some View {
+        let on = mode == value
+        return HStack(spacing: 5) {
+            Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+            Text(title).font(.system(size: 12, weight: on ? .semibold : .medium))
+        }
+        .foregroundStyle(on ? Theme.brand : .secondary)
+        .padding(.horizontal, 11).frame(height: 24)
+        .background {
+            if on {
+                Capsule().fill(Theme.brand.opacity(0.16)).matchedGeometryEffect(id: "pill", in: pill)
+            } else if hovered == value {
+                Capsule().fill(Color.primary.opacity(0.055))
+            }
+        }
+        .contentShape(Capsule())
+        .onHover { hovered = $0 ? value : (hovered == value ? nil : hovered) }
+        .onTapGesture { withAnimation(.snappy(duration: 0.18)) { select(value) } }
+    }
+}
