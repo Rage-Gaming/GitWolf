@@ -9,6 +9,7 @@ final class GitPanelModel {
     var branches: [Branch] = []
     var account: ProviderAccount?
     var remoteHost: String?
+    var provider: ProviderKind?
     var message = ""
     var busy: String?
     var errorMessage: String?
@@ -33,10 +34,18 @@ final class GitPanelModel {
         if let host = await repo.remoteLocation()?.host {
             remoteHost = host
             account = AccountStorage.account(forHost: host)
+            provider = account?.kind ?? ProviderKind.guess(host: host)
         } else {
             remoteHost = nil
             account = nil
+            provider = nil
         }
+    }
+
+    func refreshAccount() {
+        guard let host = remoteHost else { return }
+        account = AccountStorage.account(forHost: host)
+        provider = account?.kind ?? ProviderKind.guess(host: host)
     }
 
     func run(_ label: String, refreshEditor: Bool = true, _ operation: @escaping @Sendable (GitRepository) async throws -> Void) async {
@@ -120,6 +129,8 @@ struct GitPanelView: View {
             }
         }
         .task { await panel.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in panel.refreshAccount() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in panel.refreshAccount() }
         .alert("Git", isPresented: Binding(get: { panel.errorMessage != nil }, set: { if !$0 { panel.errorMessage = nil } })) {
             Button("OK") { panel.errorMessage = nil }
         } message: { Text(panel.errorMessage ?? "") }
@@ -156,22 +167,24 @@ struct GitPanelView: View {
     }
 
     @ViewBuilder private var accountRow: some View {
-        if let account = panel.account {
+        if let host = panel.remoteHost {
+            let name = panel.provider?.title ?? host
             HStack(spacing: 6) {
-                Image(systemName: "person.crop.circle.fill").foregroundStyle(Theme.brand)
-                Text("\(account.username)").fontWeight(.medium)
-                Text(account.hostName).foregroundStyle(.secondary)
+                if let kind = panel.provider, let logo = ProviderLogo.image(kind, hex: panel.account == nil ? "#E08A2E" : "#6C6EF2") {
+                    Image(nsImage: logo).resizable().scaledToFit().frame(width: 13, height: 13)
+                } else {
+                    Image(systemName: "externaldrive.connected.to.line.below").foregroundStyle(panel.account == nil ? .orange : Theme.brand)
+                }
+                if let account = panel.account {
+                    Text(name).fontWeight(.medium)
+                    Text(account.username).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Text("No \(name) account").foregroundStyle(.secondary)
+                }
                 Spacer()
             }
             .font(.system(size: 11.5)).padding(.horizontal, 6)
-        } else if let host = panel.remoteHost {
-            HStack(spacing: 6) {
-                Image(systemName: "person.crop.circle.badge.exclamationmark").foregroundStyle(.orange)
-                Text("No GitWolf account for \(host)").foregroundStyle(.secondary)
-                Spacer()
-            }
-            .font(.system(size: 11.5)).padding(.horizontal, 6)
-            .help("Add one in GitWolf Settings → Accounts to push and pull")
+            .help(panel.account == nil ? "Add a \(name) account in GitWolf Settings → Accounts to push and pull from \(host)" : host)
         }
     }
 
