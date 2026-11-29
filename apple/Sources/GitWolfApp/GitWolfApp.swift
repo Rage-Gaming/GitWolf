@@ -381,10 +381,10 @@ struct AppCommands: Commands {
             }
             CommandGroup(replacing: .textEditing) {
                 Divider()
-                Button("Find…") { editor.command("actions.find") }.keyboardShortcut("f")
+                Button("Find…") { editor.openFind(replace: false) }.keyboardShortcut("f")
                 Button("Find Next") { editor.command("editor.action.nextMatchFindAction") }.keyboardShortcut("g")
                 Button("Find Previous") { editor.command("editor.action.previousMatchFindAction") }.keyboardShortcut("g", modifiers: [.command, .shift])
-                Button("Replace…") { editor.command("editor.action.startFindReplace") }.keyboardShortcut("f", modifiers: [.command, .option])
+                Button("Replace…") { editor.openFind(replace: true) }.keyboardShortcut("f", modifiers: [.command, .option])
                 Button("Search in Files") { editor.searchRequested = true }.keyboardShortcut("f", modifiers: [.command, .shift])
                 Divider()
                 Button("Toggle Line Comment") { editor.command("editor.action.commentLine") }.keyboardShortcut("/")

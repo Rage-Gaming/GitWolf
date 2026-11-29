@@ -38,6 +38,20 @@ private final class Folder {
     var files: [String] = []
 }
 
+struct FindState: Equatable {
+    var revealed = false
+    var showReplace = false
+    var search = ""
+    var replace = ""
+    var regex = false
+    var word = false
+    var matchCase = false
+    var preserve = false
+    var inSelection = false
+    var count = 0
+    var position = 0
+}
+
 @MainActor @Observable
 final class EditorModel {
     let root: URL
@@ -63,6 +77,9 @@ final class EditorModel {
     var quickOpenRequested = false
     var requestClose: String?
     var settingsRequested = false
+    var find = FindState()
+    var findFocusTick = 0
+    var findFocusReplace = false
     var searchRequested = false
 
     struct Row: Identifiable {
@@ -106,6 +123,8 @@ final class EditorModel {
         host.onQuickOpen = { [weak self] in self?.quickOpenRequested = true }
         host.onClose = { [weak self] path in self?.requestClose = path }
         host.onCursor = { [weak self] line, column in self?.cursor = (line, column) }
+        host.onFind = { [weak self] body in self?.applyFind(body) }
+        host.onFindRequest = { [weak self] replace in self?.openFind(replace: replace) }
         host.onLanguage = { [weak self] path, name in self?.languages[path] = name }
     }
 
@@ -284,6 +303,43 @@ final class EditorModel {
     }
     func closeCurrent() { requestClose = selected }
     func command(_ id: String) { host.command(id) }
+
+    private func applyFind(_ body: [String: Any]) {
+        var next = find
+        next.revealed = body["revealed"] as? Bool ?? false
+        next.showReplace = body["showReplace"] as? Bool ?? false
+        next.search = body["search"] as? String ?? ""
+        next.replace = body["replace"] as? String ?? ""
+        next.regex = body["regex"] as? Bool ?? false
+        next.word = body["word"] as? Bool ?? false
+        next.matchCase = body["matchCase"] as? Bool ?? false
+        next.preserve = body["preserve"] as? Bool ?? false
+        next.inSelection = body["inSelection"] as? Bool ?? false
+        next.count = body["count"] as? Int ?? 0
+        next.position = body["position"] as? Int ?? 0
+        if next.revealed && !find.revealed { findFocusReplace = next.showReplace && !next.search.isEmpty; findFocusTick += 1 }
+        if next != find { find = next }
+    }
+
+    func openFind(replace: Bool) {
+        host.findStart(replace: replace)
+        findFocusReplace = replace && !find.search.isEmpty
+        findFocusTick += 1
+    }
+    func closeFind() { host.findCall("findClose") }
+    func setSearch(_ text: String) { find.search = text; host.findSet(["search": text]) }
+    func setReplace(_ text: String) { find.replace = text; host.findSet(["replace": text]) }
+    func toggleRegex() { find.regex.toggle(); host.findSet(["regex": find.regex]) }
+    func toggleWord() { find.word.toggle(); host.findSet(["word": find.word]) }
+    func toggleCase() { find.matchCase.toggle(); host.findSet(["matchCase": find.matchCase]) }
+    func togglePreserve() { find.preserve.toggle(); host.findSet(["preserve": find.preserve]) }
+    func toggleReplaceRow() { find.showReplace.toggle(); host.findSet(["showReplace": find.showReplace]) }
+    func toggleInSelection() { find.inSelection.toggle(); host.findCall("findInSelection", find.inSelection) }
+    func findNext() { host.findCall("findNext") }
+    func findPrevious() { host.findCall("findPrev") }
+    func replaceOne() { host.findCall("findReplace") }
+    func replaceAll() { host.findCall("findReplaceAll") }
+    func selectAllMatches() { host.findCall("findSelectAll") }
     func togglePreview() {
         guard let tab = current, tab.hasPreview else { return }
         setMode(tab.mode == .preview ? .edit : .preview, for: tab.id)

@@ -297,6 +297,15 @@ struct EditorWindowView: View {
                     tabSize: settings.tabSize, wrap: settings.wordWrap,
                     line: model.jump?.path == tab.id ? model.jump?.line : nil,
                     onJumped: { model.jump = nil })
+                .overlay(alignment: .topTrailing) {
+                    if model.find.revealed {
+                        FindBar(model: model, background: Color(nsColor: settings.theme.backgroundColor))
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("monaco")) } action: { model.host.webView.passthrough = $0 }
+                            .onDisappear { model.host.webView.passthrough = .zero }
+                            .padding(.top, 10).padding(.trailing, 22)
+                    }
+                }
+                .coordinateSpace(.named("monaco"))
             }
         } else {
             ContentUnavailable(title: "No file open", detail: "Pick a file on the left, or press ⌘P.")
@@ -577,6 +586,11 @@ private struct SnapshotProbe: NSViewRepresentable {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             if let file = env["GITWOLF_EDITOR_FILE"] { model.open(file) }
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+            if let command = env["GITWOLF_EDITOR_COMMAND"] {
+                if command == "find" { model.openFind(replace: true); model.setSearch(env["GITWOLF_EDITOR_SEARCH"] ?? "let") } else { model.command(command) }
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
             guard let content = view.window?.contentView?.superview ?? view.window?.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { exit(1) }
             content.cacheDisplay(in: content.bounds, to: rep)
@@ -592,6 +606,12 @@ private struct SnapshotProbe: NSViewRepresentable {
                     var frame = web.convert(web.bounds, to: content)
                     if content.isFlipped { frame.origin.y = size.height - frame.maxY }
                     image.draw(in: frame)
+                    let scale = CGFloat(rep.pixelsWide) / size.width
+                    let overlay = NSRect(x: frame.maxX - 640, y: frame.maxY - 130, width: 640, height: 130)
+                    let source = NSRect(x: overlay.minX * scale, y: (size.height - overlay.maxY) * scale, width: overlay.width * scale, height: overlay.height * scale)
+                    if env["GITWOLF_EDITOR_COMMAND"] == "find", let full = rep.cgImage, let piece = full.cropping(to: source) {
+                        NSImage(cgImage: piece, size: overlay.size).draw(in: overlay)
+                    }
                 }
                 canvas.unlockFocus()
                 if let tiff = canvas.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {

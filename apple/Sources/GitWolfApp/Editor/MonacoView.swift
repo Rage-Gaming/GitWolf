@@ -2,9 +2,39 @@ import AppKit
 import SwiftUI
 import WebKit
 
+final class MonacoWebView: WKWebView {
+    var passthrough = CGRect.zero
+
+    private func inHole(_ event: NSEvent) -> Bool {
+        guard !passthrough.isEmpty else { return false }
+        let local = convert(event.locationInWindow, from: nil)
+        let y = isFlipped ? local.y : bounds.height - local.y
+        return passthrough.contains(CGPoint(x: local.x, y: y))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if inHole(event) { NSCursor.arrow.set(); return }
+        super.cursorUpdate(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if inHole(event) { return }
+        super.mouseMoved(with: event)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if !passthrough.isEmpty, let parent = superview {
+            let local = convert(point, from: parent)
+            let y = isFlipped ? local.y : bounds.height - local.y
+            if passthrough.contains(CGPoint(x: local.x, y: y)) { return nil }
+        }
+        return super.hitTest(point)
+    }
+}
+
 @MainActor
 final class MonacoHost: NSObject, WKNavigationDelegate {
-    let webView: WKWebView
+    let webView: MonacoWebView
     private var ready = false
     private var queue: [String] = []
     private var styleKey = ""
@@ -16,13 +46,15 @@ final class MonacoHost: NSObject, WKNavigationDelegate {
     var onQuickOpen: () -> Void = {}
     var onClose: (String) -> Void = { _ in }
     var onCursor: (Int, Int) -> Void = { _, _ in }
+    var onFind: ([String: Any]) -> Void = { _ in }
+    var onFindRequest: (Bool) -> Void = { _ in }
     var onLanguage: (String, String) -> Void = { _, _ in }
 
     override init() {
         let config = WKWebViewConfiguration()
         let controller = WKUserContentController()
         config.userContentController = controller
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = MonacoWebView(frame: .zero, configuration: config)
         super.init()
         controller.add(Bridge(self), name: "gw")
         webView.navigationDelegate = self
@@ -56,6 +88,9 @@ final class MonacoHost: NSObject, WKNavigationDelegate {
     func markSaved(_ path: String) { run("gw.markSaved(\(Self.json(path)))") }
     func replace(_ path: String, text: String) { run("gw.replace(\(Self.json(path)),\(Self.json(text)))") }
     func focus() { run("gw.focus()") }
+    func findStart(replace: Bool) { run("gw.findStart(\(replace))") }
+    func findSet(_ values: [String: Any]) { run("gw.findSet(\(Self.json(values)))") }
+    func findCall(_ name: String, _ argument: Any? = nil) { run("gw.\(name)(\(argument.map { Self.json($0) } ?? ""))") }
     func command(_ id: String) { run("gw.command(\(Self.json(id)))") }
 
     func text(_ path: String) async -> String? {
@@ -83,6 +118,8 @@ final class MonacoHost: NSObject, WKNavigationDelegate {
         case "quickOpen": onQuickOpen()
         case "close": if let path = body["path"] as? String { onClose(path) }
         case "cursor": onCursor(body["line"] as? Int ?? 1, body["column"] as? Int ?? 1)
+        case "find": onFind(body)
+        case "findRequest": onFindRequest(body["replace"] as? Bool ?? false)
         case "language": if let path = body["path"] as? String { onLanguage(path, body["name"] as? String ?? "") }
         default: break
         }
@@ -135,8 +172,19 @@ extension EditorTheme {
         return result
     }
 
+    private func mix(_ base: String, _ top: String, _ fraction: Double) -> String {
+        func channels(_ value: String) -> [Double] {
+            let number = UInt32(value, radix: 16) ?? 0
+            return [Double((number >> 16) & 0xFF), Double((number >> 8) & 0xFF), Double(number & 0xFF)]
+        }
+        let a = channels(base), b = channels(top)
+        let mixed = zip(a, b).map { Int(round($0 + ($1 - $0) * fraction)) }
+        return String(format: "%02X%02X%02X", mixed[0], mixed[1], mixed[2])
+    }
+
     var monacoJSON: String {
         let background = hex(backgroundColor), foreground = hex(foregroundColor)
+        let accent = hex(NSColor(Theme.brand).usingColorSpace(.sRGB) ?? .systemIndigo)
         let comment = hex(commentColor), string = hex(stringColor), number = hex(numberColor), keyword = hex(keywordColor)
         let theme: [String: Any] = [
             "base": isDark ? "vs-dark" : "vs", "inherit": true,
@@ -150,7 +198,12 @@ extension EditorTheme {
                 "editor.selectionBackground": "#" + keyword + "55", "editor.inactiveSelectionBackground": "#" + keyword + "30",
                 "editor.lineHighlightBackground": "#" + foreground + "0E", "editorCursor.foreground": "#" + foreground,
                 "minimap.background": "#" + background, "editorGutter.background": "#" + background,
-                "editorWidget.background": "#" + hex(chromeColor),
+                "editorWidget.background": "#" + mix(background, foreground, 0.07), "editorWidget.border": "#00000000",
+                "input.background": "#" + foreground + "14", "input.border": "#00000000", "input.foreground": "#" + foreground,
+                "inputOption.activeBackground": "#" + accent + "33", "inputOption.activeBorder": "#00000000",
+                "inputOption.activeForeground": "#" + accent, "focusBorder": "#00000000",
+                "editor.findMatchBackground": "#" + accent + "66", "editor.findMatchHighlightBackground": "#" + accent + "30",
+                "editor.findMatchBorder": "#" + accent, "widget.shadow": "#00000040",
             ],
         ]
         let data = try? JSONSerialization.data(withJSONObject: ["theme": theme])
