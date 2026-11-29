@@ -82,9 +82,10 @@ enum AccountStorage {
     /// The credential git should use for a remote on `host`, if the user added an account for it.
     static func credential(forHost host: String) async -> GitCredential? {
         guard let account = account(forHost: host), let secret = await secret(for: account) else { return nil }
+        let bitbucketCloudToken = account.kind == .bitbucket && account.hostName == "bitbucket.org" && account.usesPassword != true
         let user = account.usesOAuth
             ? GitCredential.oauthUsername(kind: account.kind, fallback: account.username)
-            : account.username
+            : bitbucketCloudToken ? "x-bitbucket-api-token-auth" : account.username
         return GitCredential(host: account.hostName, username: user, token: secret,
                              useBearerHeader: account.usesOAuth && account.kind == .azure)
     }
@@ -97,6 +98,10 @@ enum AccountStorage {
 /// Writes the `GIT_ASKPASS` helper once and hands out its path.
 enum AskPass {
     static let path: String? = {
+        // The App Store sandbox cannot execute a script written at runtime, so that build ships it in the bundle.
+        if FolderAccess.isSandboxed {
+            return Bundle.main.url(forResource: "askpass", withExtension: "sh")?.path
+        }
         let fm = FileManager.default
         guard let support = try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         else { return nil }

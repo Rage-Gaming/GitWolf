@@ -99,9 +99,11 @@ struct AccountsSettings: View {
 struct AddAccountSheet: View {
     enum Method: Hashable { case browser, token, password }
 
+
     @Environment(\.dismiss) private var dismiss
     @State private var kind = ProviderKind.github
     @State private var host = ProviderKind.github.defaultHost
+    @State private var selfHosted = false
     @State private var username = ""
     @State private var token = ""
     @State private var method = Method.browser
@@ -122,8 +124,22 @@ struct AddAccountSheet: View {
     private var scheme: String? {
         host.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("http://") ? "http" : nil
     }
+    private var hostHidden: Bool { !selfHosted }
     private var oauthAvailable: Bool { kind.oauthFlow != nil && kind.supportsOAuth(host: cleanHost) }
-    private var effectiveMethod: Method { method == .browser && !oauthAvailable ? .token : method }
+    private var defaultMethod: Method { kind == .gitlab && selfHosted ? .password : .browser }
+    private var passwordAllowed: Bool {
+        switch kind {
+        case .github: false
+        case .gitlab: cleanHost != "gitlab.com"
+        case .bitbucket: cleanHost != "bitbucket.org"
+        default: true
+        }
+    }
+    private var effectiveMethod: Method {
+        if method == .browser && !oauthAvailable { return .token }
+        if method == .password && !passwordAllowed { return oauthAvailable ? .browser : .token }
+        return method
+    }
     private var needsClientID: Bool { effectiveMethod == .browser && !OAuthClients.hasBuiltIn(host: cleanHost) }
     private var resolvedClientID: String {
         let typed = clientID.trimmingCharacters(in: .whitespaces)
@@ -135,7 +151,7 @@ struct AddAccountSheet: View {
         case .browser:
             return !resolvedClientID.isEmpty && (!kind.oauthNeedsClientSecret || !clientSecret.trimmingCharacters(in: .whitespaces).isEmpty)
         case .token: return !token.trimmingCharacters(in: .whitespaces).isEmpty
-                && (!kind.needsUsername || !username.trimmingCharacters(in: .whitespaces).isEmpty)
+                && (!kind.needsUsername(host: cleanHost) || !username.trimmingCharacters(in: .whitespaces).isEmpty)
         case .password: return !token.trimmingCharacters(in: .whitespaces).isEmpty
                 && !username.trimmingCharacters(in: .whitespaces).isEmpty
         }
@@ -147,21 +163,24 @@ struct AddAccountSheet: View {
 
             HStack(spacing: 8) {
                 ForEach(ProviderKind.allCases) { item in
+                    let selected = kind == item
                     Button {
                         kind = item
-                        if host.isEmpty || ProviderKind.allCases.contains(where: { $0.defaultHost == host }) { host = item.defaultHost }
+                        if !item.hasSelfHosted { selfHosted = false }
+                        host = selfHosted ? "" : item.defaultHost
+                        method = defaultMethod
                         error = nil
                     } label: {
                         VStack(spacing: 5) {
                             ProviderTile(kind: item, size: 34)
-                            Text(item == .gitea ? "Gitea" : item == .azure ? "Azure DevOps" : item.title)
+                            Text(item == .azure ? "Azure DevOps" : item == .gitea ? "Gitea" : item.title)
                                 .font(.caption2).lineLimit(1)
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 8)
-                        .background(kind == item ? Theme.brand.opacity(0.14) : Color.primary.opacity(0.04),
+                        .background(selected ? Theme.brand.opacity(0.14) : Color.primary.opacity(0.04),
                                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(kind == item ? Theme.brand.opacity(0.6) : .clear))
+                            .strokeBorder(selected ? Theme.brand.opacity(0.6) : .clear))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -169,25 +188,19 @@ struct AddAccountSheet: View {
                 }
             }
 
-            Picker("", selection: Binding(get: { effectiveMethod }, set: { method = $0; error = nil })) {
-                if oauthAvailable { Text("Browser").tag(Method.browser) }
-                Text("Token").tag(Method.token)
-                Text("Password").tag(Method.password)
+            if kind.hasSelfHosted {
+                Toggle("Self-hosted server", isOn: Binding(get: { selfHosted }, set: { selfHosted = $0; host = $0 ? "" : kind.defaultHost; method = defaultMethod; error = nil }))
+                    .toggleStyle(.switch).controlSize(.small).disabled(session.isActive)
             }
-            .pickerStyle(.segmented).labelsHidden().disabled(session.isActive)
 
-            field("HOST") {
-                TextField(kind.defaultHost, text: $host).textFieldStyle(.plain)
-                    .disabled(session.isActive)
-                    .onChange(of: host) { _, value in
-                        // Enterprise / self-managed servers: pick the provider from the hostname.
-                        var h = value.lowercased()
-                        for p in ["https://", "http://"] where h.hasPrefix(p) { h.removeFirst(p.count) }
-                        if let guessed = ProviderKind.guess(host: h), guessed != kind { kind = guessed }
-                    }
+            if !hostHidden {
+                field("HOST") {
+                    TextField("git.company.com", text: $host).textFieldStyle(.plain)
+                        .disabled(session.isActive)
+                }
+                Text(verbatim: "Your server, e.g. git.company.com or https://git.company.com:8443.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Text(verbatim: "For GitHub Enterprise, GitLab self-managed, Gitea or Bitbucket Data Center, enter your server, e.g. git.company.com or https://git.company.com:8443.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
             switch effectiveMethod {
             case .browser: browserSection
@@ -200,7 +213,16 @@ struct AddAccountSheet: View {
             if let error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
 
             HStack {
-                if working { ProgressView().controlSize(.small); Text("Verifying…").font(.caption).foregroundStyle(.secondary) }
+                if working {
+                    ProgressView().controlSize(.small); Text("Verifying…").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Picker("Sign in with", selection: Binding(get: { effectiveMethod }, set: { method = $0; error = nil })) {
+                        if oauthAvailable { Text("Browser").tag(Method.browser) }
+                        Text("Token").tag(Method.token)
+                        if passwordAllowed { Text("Password").tag(Method.password) }
+                    }
+                    .pickerStyle(.menu).fixedSize().disabled(session.isActive)
+                }
                 Spacer()
                 Button("Cancel", role: .cancel) { session.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
                 if effectiveMethod == .browser {
@@ -285,14 +307,14 @@ struct AddAccountSheet: View {
 
     @ViewBuilder private var secretSection: some View {
         let password = effectiveMethod == .password
-        if kind.needsUsername || password {
+        if kind.needsUsername(host: cleanHost) || password {
             field("USERNAME") { TextField("username", text: $username).textFieldStyle(.plain) }
         }
         field(password ? "PASSWORD" : kind.secretName.uppercased()) {
             SecureField("Paste here", text: $token).textFieldStyle(.plain).onSubmit(add)
         }
         VStack(alignment: .leading, spacing: 4) {
-            Text(password ? "Many hosts (GitHub, GitLab) no longer accept passwords for Git over HTTPS; use a token there."
+            Text(password ? "Some hosts no longer accept passwords for Git over HTTPS; use a token there."
                           : kind.scopeHint).font(.caption).foregroundStyle(.secondary)
             if !password, let link = kind.tokenPageURL(host: cleanHost) {
                 Button("Create a \(kind.secretName.lowercased()) on \(cleanHost) ↗") { NSWorkspace.shared.open(link) }
@@ -361,9 +383,8 @@ struct AddAccountSheet: View {
                 if kind.supportsRepositoryListing {
                     do {
                         let login = try await ProviderClient(account: account, token: secret).currentUser()
-                        if !kind.needsUsername && !password { account.username = login }
-                    } catch ProviderError.unauthorized where password && (kind == .github || kind == .gitlab) {
-                        // These APIs reject passwords; Git itself may still accept them, so keep the account.
+                        if !kind.needsUsername(host: cleanHost) && !password { account.username = login }
+                    } catch ProviderError.unauthorized where password && kind == .gitlab {
                     }
                 } else if account.username.isEmpty {
                     account.username = "git"
@@ -376,4 +397,8 @@ struct AddAccountSheet: View {
             }
         }
     }
+}
+
+private extension ProviderKind {
+    var hasSelfHosted: Bool { self != .azure }
 }
