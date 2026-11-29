@@ -9,6 +9,7 @@ struct EditorWindowView: View {
     @State private var showWelcome = !EditorSettings.shared.welcomed
     @State private var closing: String?
     @State private var activity = Activity.files
+    @State private var controlsWidth: CGFloat = 230
     @FocusState private var searchFocused: Bool
 
     enum Activity: String, CaseIterable { case files, search, git }
@@ -21,19 +22,24 @@ struct EditorWindowView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            topBar
-            HStack(spacing: 8) {
-                activityBar.frame(width: 48).editorPanel(fill: sidebarFill)
-                sidebar.frame(width: 260).editorPanel(fill: sidebarFill)
+        HStack(spacing: 8) {
+            activityBar.frame(width: 48).editorPanel(fill: sidebarFill)
+            sidebar.frame(width: 260).editorPanel(fill: sidebarFill)
+            ZStack(alignment: .topTrailing) {
                 VStack(spacing: 0) {
                     tabBar
-                    Divider()
+                    HStack(spacing: 0) {
+                        Color.primary.opacity(0.12).frame(height: 1)
+                        Color.clear.frame(width: max(0, notchWidth - Self.notchHeight / 2), height: 1)
+                    }
                     editor
                     Divider()
                     statusBar
                 }
-                .editorPanel(fill: Color(nsColor: settings.theme.backgroundColor))
+                .editorPanel(fill: Color(nsColor: settings.theme.backgroundColor), notch: CGSize(width: notchWidth, height: Self.notchHeight))
+                topBar
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0 }
+                    .padding(.trailing, Self.notchInset).padding(.top, (Self.notchHeight - Self.controlHeight) / 2)
             }
         }
         .padding(8)
@@ -82,17 +88,21 @@ struct EditorWindowView: View {
 
     private var accentFill: Color { Theme.brand.opacity(0.16) }
 
+    private static let notchHeight: CGFloat = 46
+    private static let controlHeight: CGFloat = 34
+    private static let notchInset: CGFloat = 6
+    private var notchWidth: CGFloat { controlsWidth + Self.notchInset * 2 }
+
     private var topBar: some View {
         HStack(spacing: 8) {
-            Spacer()
             Button { quickOpen = true } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                     Text("Go to file")
                     Text("⌘P").foregroundStyle(.secondary)
                 }
-                .font(.system(size: 13, weight: .medium)).padding(.horizontal, 14)
-                .frame(height: Theme.barControlHeight).barSurface()
+                .font(.system(size: 12.5, weight: .medium)).padding(.horizontal, 12)
+                .frame(height: Self.controlHeight).barSurface()
             }
             .buttonStyle(.plain)
             if !FolderAccess.isSandboxed, !settings.selectedAssistants.isEmpty {
@@ -101,18 +111,18 @@ struct EditorWindowView: View {
                         Button("Open \(assistant.name) in Terminal") { assistant.openInTerminal(at: model.root) }
                     }
                 } label: {
-                    Image(systemName: "sparkles").font(.system(size: 13, weight: .medium))
-                        .frame(width: Theme.barControlHeight, height: Theme.barControlHeight).barSurface()
+                    Image(systemName: "sparkles").font(.system(size: 12.5, weight: .medium))
+                        .frame(width: Self.controlHeight, height: Self.controlHeight).barSurface()
                 }
                 .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
             }
             Button { showWelcome = true } label: {
-                Image(systemName: "gearshape").font(.system(size: 13, weight: .medium))
-                    .frame(width: Theme.barControlHeight, height: Theme.barControlHeight).barSurface()
+                Image(systemName: "gearshape").font(.system(size: 12.5, weight: .medium))
+                    .frame(width: Self.controlHeight, height: Self.controlHeight).barSurface()
             }
             .buttonStyle(.plain).help("Editor Settings")
         }
-        .frame(height: Theme.barControlHeight)
+        .frame(height: Self.controlHeight)
     }
 
     // MARK: Sidebar
@@ -265,7 +275,7 @@ struct EditorWindowView: View {
                             .buttonStyle(.plain)
                         }
                         .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                        .padding(.horizontal, 12).frame(height: 26)
+                        .padding(.horizontal, 12).frame(height: Self.controlHeight)
                         .modifier(RowHighlight(selected: isSelected, fill: accentFill, capsule: true))
                         .padding(.horizontal, 2)
                         .contentShape(Rectangle())
@@ -280,9 +290,10 @@ struct EditorWindowView: View {
                 ModeSwitch(mode: tab.mode) { model.setMode($0, for: tab.id) }
                     .padding(.trailing, 6)
             }
+            Color.clear.frame(width: notchWidth + Self.notchHeight / 2 + 8, height: 1)
         }
-        .padding(.horizontal, 6)
-        .frame(height: 38)
+        .padding(.leading, 6)
+        .frame(height: Self.notchHeight)
     }
 
     @ViewBuilder private var editor: some View {
@@ -308,7 +319,7 @@ struct EditorWindowView: View {
                 .coordinateSpace(.named("monaco"))
             }
         } else {
-            ContentUnavailable(title: "No file open", detail: "Pick a file on the left, or press ⌘P.")
+            EmptyEditor(repository: model.title)
         }
     }
 
@@ -395,6 +406,43 @@ private struct ContentUnavailable: View {
         VStack(spacing: 6) {
             Text(title).font(.headline)
             Text(detail).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct EmptyEditor: View {
+    let repository: String
+
+    private let shortcuts: [(String, String)] = [
+        ("Go to file", "⌘P"), ("Search in files", "⇧⌘F"), ("Command palette", "⇧⌘P"), ("Find in file", "⌘F"),
+    ]
+
+    var body: some View {
+        VStack(spacing: 22) {
+            VStack(spacing: 10) {
+                if let mark = BrandArt.mark {
+                    Image(nsImage: mark).resizable().scaledToFit().frame(width: 54, height: 54)
+                        .foregroundStyle(Color.primary.opacity(0.22))
+                }
+                Text(repository).font(.system(size: 17, weight: .semibold))
+                Text("Pick a file on the left to start editing").font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(shortcuts.enumerated()), id: \.offset) { index, item in
+                    if index > 0 { Divider().opacity(0.5) }
+                    HStack {
+                        Text(item.0).font(.system(size: 13))
+                        Spacer(minLength: 24)
+                        Text(item.1).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 8).frame(height: 22)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                    }
+                    .padding(.horizontal, 14).frame(height: 38)
+                }
+            }
+            .frame(width: 280)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -554,25 +602,50 @@ struct RowHighlight: ViewModifier {
     }
 }
 
+private struct NotchedPanel: Shape {
+    var radius: CGFloat
+    var notch: CGSize?
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        guard let notch, notch.width > 0 else {
+            path.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius), style: .continuous)
+            return path
+        }
+        let x0 = rect.maxX - notch.width
+        let r = notch.height / 2
+        path.move(to: CGPoint(x: rect.minX + x0 / 2, y: rect.minY))
+        path.addArc(tangent1End: CGPoint(x: x0, y: rect.minY), tangent2End: CGPoint(x: x0, y: rect.minY + notch.height), radius: r)
+        path.addArc(tangent1End: CGPoint(x: x0, y: rect.minY + notch.height), tangent2End: CGPoint(x: rect.maxX, y: rect.minY + notch.height), radius: r)
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY + notch.height), tangent2End: CGPoint(x: rect.maxX, y: rect.maxY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.maxY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.minY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: x0, y: rect.minY), radius: radius)
+        path.closeSubpath()
+        return path
+    }
+}
+
 private struct EditorPanel: ViewModifier {
     let fill: Color?
+    var notch: CGSize?
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
         let light = scheme == .light
-        let shape = RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous)
+        let shape = NotchedPanel(radius: Theme.panelRadius, notch: notch)
         let base = fill ?? (light ? Color(nsColor: .textBackgroundColor) : Color(red: 0.118, green: 0.122, blue: 0.149))
         content
             .background {
                 shape.fill(base).shadow(color: .black.opacity(light ? 0.09 : 0.35), radius: light ? 14 : 16, y: light ? 5 : 6)
             }
             .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.primary.opacity(light ? 0.11 : 0.12), lineWidth: 1))
+            .overlay(shape.stroke(Color.primary.opacity(light ? 0.11 : 0.12), lineWidth: 2).clipShape(shape))
     }
 }
 
 private extension View {
-    func editorPanel(fill: Color?) -> some View { modifier(EditorPanel(fill: fill)) }
+    func editorPanel(fill: Color?, notch: CGSize? = nil) -> some View { modifier(EditorPanel(fill: fill, notch: notch)) }
 }
 
 #if DEBUG
@@ -647,10 +720,10 @@ private struct ModeSwitch: View {
         let on = mode == value
         return HStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-            Text(title).font(.system(size: 12, weight: on ? .semibold : .medium))
+            Text(title).font(.system(size: 12.5, weight: on ? .semibold : .medium))
         }
         .foregroundStyle(on ? Theme.brand : .secondary)
-        .padding(.horizontal, 11).frame(height: 24)
+        .padding(.horizontal, 12).frame(height: 30)
         .background {
             if on {
                 Capsule().fill(Theme.brand.opacity(0.16)).matchedGeometryEffect(id: "pill", in: pill)

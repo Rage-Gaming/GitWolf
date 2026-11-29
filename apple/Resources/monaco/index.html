@@ -35,7 +35,7 @@ require(['vs/editor/editor.main'], () => {
   let applying = false;
 
   const editor = monaco.editor.create(document.getElementById('root'), {
-    model: null, automaticLayout: true, minimap: { enabled: true, renderCharacters: false, maxColumn: 100 },
+    model: null, automaticLayout: true, minimap: { enabled: false },
     scrollBeyondLastLine: false, renderWhitespace: 'selection', bracketPairColorization: { enabled: true },
     guides: { bracketPairs: true, indentation: true }, smoothScrolling: true, cursorSmoothCaretAnimation: 'on',
     fontLigatures: false, fontFamily: 'SF Mono, Menlo, monospace', stickyScroll: { enabled: true },
