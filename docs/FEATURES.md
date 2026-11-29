@@ -345,6 +345,9 @@ Full details in [PROVIDERS.md](PROVIDERS.md). Summary:
 - Providers: GitHub, GitLab, Bitbucket (Cloud and Data Center), Gitea/Forgejo/Codeberg, Azure
   DevOps. Cloud and self-hosted/enterprise (custom host, port, http).
 - Sign in with the **browser (OAuth)**, an **access token**, or a **username and password**; multiple accounts, even per host. OAuth: GitHub device flow, GitLab/Gitea PKCE.
+- GitWolf ships client IDs for github.com, codeberg.org and Azure DevOps; other servers use an application you
+  register. **Add account** has a *Self-hosted server* switch (not for Azure DevOps). No password is offered for
+  GitHub, gitlab.com or Bitbucket Cloud; a self-hosted GitLab starts with one.
 - Secrets live in the OS credential store (macOS Keychain; Windows Credential Manager; Linux Secret
   Service). Never in preferences, URLs, command lines or git config.
 - Authenticated fetch/pull/push/clone through `GIT_ASKPASS`.

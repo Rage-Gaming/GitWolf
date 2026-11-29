@@ -51,7 +51,7 @@ Provider features: OAuth sign-in (`OAuth.cs`, `OAuthLoopback.cs`), pull requests
 fork (`Fork.cs`), GitHub pull request reviews (`PullReviews.cs`, `ReviewStore.cs`; not in the Mac app yet)
 and a Markdown subset (`Markdown.cs`).
 
-457 tests pass against real git and stubbed HTTP.
+471 tests pass against real git and stubbed HTTP.
 
 Differences from macOS, all deliberately stricter:
 
