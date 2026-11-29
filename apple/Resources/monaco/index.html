@@ -1,0 +1,132 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data: file:; worker-src 'self' blob: data: file:;">
+<style>
+  html, body, #root { margin: 0; height: 100%; overflow: hidden; background: #1e1e1e; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="vs/loader.js"></script>
+<script>
+const post = (message) => { try { window.webkit.messageHandlers.gw.postMessage(message); } catch (e) {} };
+require.config({ paths: { vs: 'vs' } });
+
+const special = {
+  '.gitignore': 'ini', '.gitattributes': 'ini', '.gitmodules': 'ini', '.editorconfig': 'ini', '.npmrc': 'ini',
+  '.env': 'ini', '.dockerignore': 'ini', 'makefile': 'shell', 'license': 'plaintext', 'licence': 'plaintext',
+  'dockerfile': 'dockerfile', 'cmakelists.txt': 'plaintext', 'podfile': 'ruby', 'gemfile': 'ruby', 'rakefile': 'ruby',
+  '.zshrc': 'shell', '.bashrc': 'shell', '.bash_profile': 'shell', '.profile': 'shell', '.zprofile': 'shell',
+};
+const extra = { jsonc: 'json', mjs: 'javascript', cjs: 'javascript', mts: 'typescript', cts: 'typescript', plist: 'xml',
+                xcconfig: 'ini', entitlements: 'xml', resolved: 'json', conf: 'ini', toml: 'ini', env: 'ini', ts: 'typescript',
+                tsx: 'typescript', jsx: 'javascript', kts: 'kotlin', gradle: 'java', zsh: 'shell', fish: 'shell', h: 'cpp',
+                mm: 'objective-c', m: 'objective-c', vue: 'html', svelte: 'html', lock: 'plaintext' };
+
+require(['vs/editor/editor.main'], () => {
+  const models = new Map();
+  const views = new Map();
+  const saved = new Map();
+  let current = null;
+  let applying = false;
+
+  const editor = monaco.editor.create(document.getElementById('root'), {
+    model: null, automaticLayout: true, minimap: { enabled: true, renderCharacters: false, maxColumn: 100 },
+    scrollBeyondLastLine: false, renderWhitespace: 'selection', bracketPairColorization: { enabled: true },
+    guides: { bracketPairs: true, indentation: true }, smoothScrolling: true, cursorSmoothCaretAnimation: 'on',
+    fontLigatures: false, fontFamily: 'SF Mono, Menlo, monospace', stickyScroll: { enabled: true },
+    padding: { top: 8 }, tabSize: 4, insertSpaces: true, detectIndentation: true, wordWrap: 'off',
+    renderLineHighlight: 'all', mouseWheelZoom: true, quickSuggestions: true, accessibilitySupport: 'off',
+  });
+
+  function languageFor(path) {
+    const name = path.split('/').pop().toLowerCase();
+    if (special[name]) return special[name];
+    const dot = name.lastIndexOf('.');
+    if (dot > 0) {
+      const ext = name.slice(dot);
+      const known = monaco.languages.getLanguages().find(l => (l.extensions || []).includes(ext));
+      if (known) return known.id;
+      if (extra[ext.slice(1)]) return extra[ext.slice(1)];
+    }
+    const byName = monaco.languages.getLanguages().find(l => (l.filenames || []).map(f => f.toLowerCase()).includes(name));
+    return byName ? byName.id : 'plaintext';
+  }
+
+  function languageName(id) {
+    const l = monaco.languages.getLanguages().find(x => x.id === id);
+    return l && l.aliases && l.aliases.length ? l.aliases[0] : id;
+  }
+
+  function reportDirty(path) {
+    const model = models.get(path);
+    if (!model) return;
+    post({ type: 'dirty', path, dirty: model.getAlternativeVersionId() !== saved.get(path) });
+  }
+
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { if (current) post({ type: 'save', path: current }); });
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyS, () => post({ type: 'saveAll' }));
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => post({ type: 'quickOpen' }));
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyW, () => { if (current) post({ type: 'close', path: current }); });
+  editor.onDidChangeCursorPosition(e => post({ type: 'cursor', line: e.position.lineNumber, column: e.position.column }));
+  editor.onDidChangeModelContent(() => { if (current && !applying) reportDirty(current); });
+
+  window.gw = {
+    open(path, text) {
+      if (models.has(path)) return;
+      const model = monaco.editor.createModel(text, languageFor(path), monaco.Uri.file('/' + path));
+      models.set(path, model);
+      saved.set(path, model.getAlternativeVersionId());
+    },
+    show(path, line) {
+      const model = models.get(path);
+      if (!model) return;
+      if (current && current !== path) views.set(current, editor.saveViewState());
+      current = path;
+      editor.setModel(model);
+      const state = views.get(path);
+      if (state) editor.restoreViewState(state);
+      if (line) { editor.revealLineInCenter(line); editor.setPosition({ lineNumber: line, column: 1 }); }
+      editor.focus();
+      post({ type: 'language', path, name: languageName(model.getLanguageId()) });
+      const p = editor.getPosition();
+      if (p) post({ type: 'cursor', line: p.lineNumber, column: p.column });
+    },
+    close(path) {
+      const model = models.get(path);
+      if (!model) return;
+      if (current === path) { editor.setModel(null); current = null; }
+      model.dispose();
+      models.delete(path); views.delete(path); saved.delete(path);
+    },
+    text(path) { const m = models.get(path); return m ? m.getValue() : null; },
+    markSaved(path) { const m = models.get(path); if (m) { saved.set(path, m.getAlternativeVersionId()); reportDirty(path); } },
+    replace(path, text) {
+      const m = models.get(path);
+      if (!m) return;
+      applying = true;
+      m.setValue(text);
+      applying = false;
+      saved.set(path, m.getAlternativeVersionId());
+      reportDirty(path);
+    },
+    theme(def) {
+      monaco.editor.defineTheme('gw', def.theme);
+      monaco.editor.setTheme('gw');
+      document.body.style.background = def.theme.colors['editor.background'];
+    },
+    options(o) {
+      editor.updateOptions({ fontSize: o.fontSize, tabSize: o.tabSize, wordWrap: o.wordWrap ? 'on' : 'off',
+                             lineHeight: Math.round(o.fontSize * 1.55) });
+      models.forEach(m => m.updateOptions({ tabSize: o.tabSize }));
+    },
+    command(id) { editor.focus(); editor.trigger('gitwolf', id, null); },
+    focus() { editor.focus(); },
+  };
+  post({ type: 'ready' });
+});
+</script>
+</body>
+</html>
