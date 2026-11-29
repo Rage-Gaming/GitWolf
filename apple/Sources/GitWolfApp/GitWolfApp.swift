@@ -180,6 +180,11 @@ struct GitWolfApp: App {
 
         // A regular window (not the `Settings` scene) so it gets the same hidden-title-bar chrome
         // as the main window; the Settings scene re-applies its own opaque title bar.
+        WindowGroup("Editor", id: "editor", for: String.self) { $path in
+            if let path { EditorWindowView(root: URL(fileURLWithPath: path, isDirectory: true)).modifier(AppearanceModifier()) }
+        }
+        .defaultSize(width: 1180, height: 760)
+
         Window("Contributors", id: "contributors") { ContributorsView().modifier(AppearanceModifier()) }
             .windowResizability(.contentSize)
             .defaultPosition(.center)
@@ -211,6 +216,7 @@ struct AppearanceModifier: ViewModifier {
 
 struct RootView: View {
     @State private var workspace = Workspace()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(spacing: 0) {
@@ -224,6 +230,14 @@ struct RootView: View {
             }
         }
         .frame(minWidth: 1080, minHeight: 640)
+        #if DEBUG
+        .task {
+            guard let repo = ProcessInfo.processInfo.environment["GITWOLF_EDITOR"] else { return }
+            try? await Task.sleep(for: .seconds(1))
+            await workspace.openAsync(URL(fileURLWithPath: repo))
+            if let id = workspace.selected?.id { openWindow(id: "editor", value: id) }
+        }
+        #endif
         .containerBackground(for: .window) { WindowBackdrop() }
         .overlay { if workspace.showPalette { CommandPalette(workspace: workspace) } }
         // The appearance modifier rebuilds its content when the accent changes, so it sits below the sheet:
@@ -375,6 +389,8 @@ struct AppCommands: Commands {
                 .keyboardShortcut("r", modifiers: [.command, .shift, .option]).disabled(workspace?.selected == nil)
             Button("Open in Terminal") { workspace?.selected?.openInTerminal() }
                 .keyboardShortcut("t", modifiers: [.command, .option]).disabled(workspace?.selected == nil)
+            Button("Open in GitWolf Editor") { workspace?.selected.map { openWindow(id: "editor", value: $0.id) } }
+                .keyboardShortcut("e", modifiers: [.command, .option, .shift]).disabled(workspace?.selected == nil)
             Button("Open in \(CustomActionStore.editorApp)") { workspace?.selected?.openInEditor() }
                 .keyboardShortcut("e", modifiers: [.command, .option]).disabled(workspace?.selected == nil)
             Menu("Custom Actions") {

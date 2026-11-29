@@ -162,6 +162,7 @@ struct RepositoryView: View {
 // MARK: - Top bar
 
 struct TopBar: View {
+    @Environment(\.openWindow) private var openWindow
     @Bindable var store: RepositoryStore
     let workspace: Workspace
     @Namespace private var tabs
@@ -230,6 +231,7 @@ struct TopBar: View {
         Menu {
             Button("Show in Finder", systemImage: "folder") { store.openInFinder() }
             Button("Open in Terminal", systemImage: "terminal") { store.openInTerminal() }
+            Button("Open in GitWolf Editor", systemImage: "curlybraces") { openWindow(id: "editor", value: store.id) }
             Button("Open in \(CustomActionStore.editorApp)", systemImage: "chevron.left.forwardslash.chevron.right") { store.openInEditor() }
             let actions = CustomActionStore.load().filter(\.isValid)
             if !actions.isEmpty {

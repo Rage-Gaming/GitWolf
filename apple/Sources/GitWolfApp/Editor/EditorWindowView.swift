@@ -1,0 +1,546 @@
+import AppKit
+import GitWolfCore
+import SwiftUI
+
+struct EditorWindowView: View {
+    @State private var model: EditorModel
+    @State private var settings = EditorSettings.shared
+    @State private var quickOpen = false
+    @State private var showWelcome = !EditorSettings.shared.welcomed
+    @State private var closing: String?
+    @FocusState private var searchFocused: Bool
+
+    init(root: URL) { _model = State(initialValue: EditorModel(root: root)) }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            topBar
+            HStack(spacing: 8) {
+                sidebar.frame(width: 260).editorPanel(fill: sidebarFill)
+                VStack(spacing: 0) {
+                    tabBar
+                    Divider()
+                    editor
+                    Divider()
+                    statusBar
+                }
+                .editorPanel(fill: Color(nsColor: settings.theme.backgroundColor))
+            }
+        }
+        .padding(8)
+        .containerBackground(for: .window) {
+            Color(nsColor: settings.theme.windowColor)
+        }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .modifier(ThemedChrome(theme: settings.theme))
+        .background(WindowThemer(theme: settings.theme))
+        #if DEBUG
+        .background(SnapshotProbe(model: model))
+        #endif
+        .frame(minWidth: 820, minHeight: 500)
+        .navigationTitle("\(model.title) • GitWolf IDE")
+        .task { await model.reload() }
+        .onChange(of: model.quickOpenRequested) { _, value in if value { quickOpen = true; model.quickOpenRequested = false } }
+        .onChange(of: model.requestClose) { _, path in if let path { requestClose(path); model.requestClose = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.refreshOnActivate() }
+        }
+        .background(WindowCloseGuard(model: model))
+        .sheet(isPresented: $quickOpen) { QuickOpenSheet(model: model, isPresented: $quickOpen).modifier(ThemedChrome(theme: settings.theme)) }
+        .sheet(isPresented: $showWelcome) {
+            EditorWelcomeSheet(settings: settings, isFirstRun: !settings.welcomed) { showWelcome = false }
+                .modifier(ThemedChrome(theme: settings.theme))
+        }
+        .alert("Error", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("OK") { model.errorMessage = nil }
+        } message: { Text(model.errorMessage ?? "") }
+        .confirmationDialog("Save changes to “\((closing.map { ($0 as NSString).lastPathComponent }) ?? "")”?",
+                            isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } })) {
+            Button("Save") { if let path = closing { Task { await model.save(path); model.close(path) } }; closing = nil }
+            Button("Don’t Save", role: .destructive) { if let path = closing { model.close(path) }; closing = nil }
+            Button("Cancel", role: .cancel) { closing = nil }
+        }
+        .background {
+            Group {
+                Button("") { if let path = model.selected { Task { await model.save(path) } } }.keyboardShortcut("s", modifiers: .command)
+                Button("") { Task { await model.saveAll() } }.keyboardShortcut("s", modifiers: [.command, .option])
+                Button("") { quickOpen = true }.keyboardShortcut("p", modifiers: .command)
+                Button("") { searchFocused = true }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("") { if let path = model.selected { requestClose(path) } }.keyboardShortcut("w", modifiers: [.command, .option])
+                Button("") { toggleMode() }.keyboardShortcut("v", modifiers: [.command, .shift])
+            }
+            .opacity(0).allowsHitTesting(false)
+        }
+    }
+
+    private func toggleMode() {
+        guard let tab = model.current, tab.hasPreview else { return }
+        model.setMode(tab.mode == .preview ? .edit : .preview, for: tab.id)
+    }
+
+    private func requestClose(_ path: String) {
+        if model.tabs.first(where: { $0.id == path })?.isDirty == true { closing = path } else { model.close(path) }
+    }
+
+    private var sidebarFill: Color? { settings.theme.isSystem ? nil : Color(nsColor: settings.theme.chromeColor) }
+
+    private var accentFill: Color { Theme.brand.opacity(0.16) }
+
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            Spacer()
+            Button { quickOpen = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                    Text("Go to file")
+                    Text("⌘P").foregroundStyle(.secondary)
+                }
+                .font(.system(size: 13, weight: .medium)).padding(.horizontal, 14)
+                .frame(height: Theme.barControlHeight).barSurface()
+            }
+            .buttonStyle(.plain)
+            if !FolderAccess.isSandboxed, !settings.selectedAssistants.isEmpty {
+                Menu {
+                    ForEach(settings.selectedAssistants) { assistant in
+                        Button("Open \(assistant.name) in Terminal") { assistant.openInTerminal(at: model.root) }
+                    }
+                } label: {
+                    Image(systemName: "sparkles").font(.system(size: 13, weight: .medium))
+                        .frame(width: Theme.barControlHeight, height: Theme.barControlHeight).barSurface()
+                }
+                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
+            }
+            Button { showWelcome = true } label: {
+                Image(systemName: "gearshape").font(.system(size: 13, weight: .medium))
+                    .frame(width: Theme.barControlHeight, height: Theme.barControlHeight).barSurface()
+            }
+            .buttonStyle(.plain).help("Editor Settings")
+        }
+        .frame(height: Theme.barControlHeight)
+    }
+
+    // MARK: Sidebar
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search in files", text: $model.query)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onChange(of: model.query) { _, value in model.search(value) }
+                if !model.query.isEmpty {
+                    Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12).frame(height: 32)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+            .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 6)
+            if model.query.trimmingCharacters(in: .whitespaces).count < 2 {
+                HStack(spacing: 6) {
+                    Text("FILES").font(.system(size: 10.5, weight: .semibold)).tracking(0.6).foregroundStyle(.secondary)
+                    Text("\(model.files.count)").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.08), in: Capsule())
+                    Spacer()
+                }
+                .padding(.horizontal, 16).padding(.bottom, 4)
+            }
+            if model.query.trimmingCharacters(in: .whitespaces).count >= 2 { searchResults } else { fileTree }
+        }
+    }
+
+    private var fileTree: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(model.rows) { row in
+                    let node = row.node
+                    let isFolder = node.children != nil
+                    HStack(spacing: 6) {
+                        Color.clear.frame(width: CGFloat(row.depth) * 14, height: 1)
+                        if isFolder {
+                            Image(systemName: model.expanded.contains(node.id) ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).frame(width: 10)
+                        } else {
+                            Color.clear.frame(width: 10, height: 1)
+                        }
+                        PackIcon(pack: settings.iconPack, path: node.id, isFolder: isFolder)
+                        Text(node.name).lineLimit(1)
+                        Spacer(minLength: 4)
+                        if !isFolder, let mark = model.status[node.id] {
+                            Text(String(mark)).font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(color(for: mark))
+                        }
+                    }
+                    .padding(.horizontal, 10).frame(height: 28)
+                    .modifier(RowHighlight(selected: !isFolder && model.selected == node.id, fill: accentFill))
+                    .padding(.horizontal, 6)
+                    .contentShape(Rectangle())
+                    .onTapGesture { if isFolder { model.toggle(node.id) } else { model.open(node.id) } }
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { if !isFolder { model.pin(node.id) } })
+                }
+            }
+            .padding(.bottom, 8)
+        }
+    }
+
+    private var searchResults: some View {
+        List {
+            if model.searching { HStack { ProgressView().controlSize(.small); Text("Searching…").foregroundStyle(.secondary) } }
+            else if model.hits.isEmpty { Text("No results").foregroundStyle(.secondary) }
+            ForEach(Dictionary(grouping: model.hits, by: \.path).keys.sorted(), id: \.self) { path in
+                Section(path) {
+                    ForEach(model.hits.filter { $0.path == path }) { hit in
+                        Button { model.open(hit.path, line: hit.line) } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("\(hit.line)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                Text(hit.text).lineLimit(1).font(.system(size: 12, design: .monospaced))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func color(for mark: Character) -> Color {
+        switch mark {
+        case "M": .orange
+        case "A", "U": .green
+        case "D": .red
+        case "R": .blue
+        default: .secondary
+        }
+    }
+
+    // MARK: Tabs and editor
+
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(model.tabs) { tab in
+                        let isSelected = tab.id == model.selected
+                        HStack(spacing: 6) {
+                            Text(tab.name).italic(!tab.pinned).lineLimit(1)
+                            Button { requestClose(tab.id) } label: {
+                                Image(systemName: tab.isDirty ? "circle.fill" : "xmark")
+                                    .font(.system(size: tab.isDirty ? 8 : 9, weight: .bold))
+                                    .frame(width: 14, height: 14)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .padding(.horizontal, 12).frame(height: 26)
+                        .modifier(RowHighlight(selected: isSelected, fill: accentFill, capsule: true))
+                        .padding(.horizontal, 2)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.selected = tab.id }
+                        .simultaneousGesture(TapGesture(count: 2).onEnded { model.pin(tab.id) })
+                        .help(tab.id)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            if let tab = model.current, tab.hasPreview {
+                Picker("", selection: Binding(get: { tab.mode }, set: { model.setMode($0, for: tab.id) })) {
+                    Image(systemName: "eye").tag(EditorTab.Mode.preview).help("Preview (⇧⌘V)")
+                    Image(systemName: "pencil").tag(EditorTab.Mode.edit).help("Edit (⇧⌘V)")
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 84).padding(.trailing, 10)
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 38)
+    }
+
+    @ViewBuilder private var editor: some View {
+        if let tab = model.current {
+            if tab.unreadable {
+                ContentUnavailable(title: "Can’t display this file", detail: "It is binary or larger than 4 MB.")
+            } else if tab.hasPreview, tab.mode == .preview {
+                PreviewView(root: model.root, path: tab.id, text: tab.text, theme: settings.theme) { model.open($0) }
+            } else {
+                MonacoView(
+                    host: model.host, path: tab.id, theme: settings.theme, fontSize: settings.fontSize,
+                    tabSize: settings.tabSize, wrap: settings.wordWrap,
+                    line: model.jump?.path == tab.id ? model.jump?.line : nil,
+                    onJumped: { model.jump = nil })
+            }
+        } else {
+            ContentUnavailable(title: "No file open", detail: "Pick a file on the left, or press ⌘P.")
+        }
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 12) {
+            Text(model.selected ?? model.root.path).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            if let path = model.selected {
+                Text("Ln \(model.cursor.line), Col \(model.cursor.column)")
+                Text(model.languages[path] ?? "Plain Text")
+                if model.current?.isDirty == true { Text("Unsaved").foregroundStyle(.orange) }
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .padding(.horizontal, 14).frame(height: 26)
+    }
+}
+
+private struct ThemedChrome: ViewModifier {
+    let theme: EditorTheme
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if theme.isSystem {
+            content
+        } else {
+            content
+                .preferredColorScheme(theme.colorScheme)
+                .tint(Theme.brand)
+                .foregroundStyle(Color(nsColor: theme.foregroundColor))
+        }
+    }
+}
+
+private final class ThemerView: NSView {
+    var theme = EditorTheme.all[0] { didSet { applied = nil; apply() } }
+    private var applied: NSColor?
+    private var observer: NSObjectProtocol?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observer.map(NotificationCenter.default.removeObserver)
+        observer = nil
+        guard let window else { return }
+        apply()
+        observer = NotificationCenter.default.addObserver(forName: NSWindow.didUpdateNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window else { return }
+                if !window.titlebarAppearsTransparent || window.backgroundColor !== self.applied { self.apply() }
+            }
+        }
+    }
+
+    func apply() {
+        guard let window else { return }
+        let color = theme.windowColor
+        applied = color
+        window.appearance = theme.appearance
+        window.isMovableByWindowBackground = true
+        window.titleVisibility = .visible
+        if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.backgroundColor = color
+    }
+}
+
+private struct WindowThemer: NSViewRepresentable {
+    let theme: EditorTheme
+
+    func makeNSView(context: Context) -> ThemerView {
+        let view = ThemerView()
+        view.theme = theme
+        return view
+    }
+
+    func updateNSView(_ view: ThemerView, context: Context) { view.theme = theme }
+}
+
+private struct ContentUnavailable: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(title).font(.headline)
+            Text(detail).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct QuickOpenSheet: View {
+    let model: EditorModel
+    @Binding var isPresented: Bool
+    @State private var text = ""
+    @State private var selection: String?
+    @FocusState private var focused: Bool
+
+    private var matches: [String] { model.quickOpenMatches(text) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TextField("Go to file", text: $text)
+                .textFieldStyle(.plain).font(.title3).padding(14).focused($focused)
+                .onSubmit { open(selection ?? matches.first) }
+                .onChange(of: text) { _, _ in selection = matches.first }
+                .onKeyPress(.downArrow) { move(1); return .handled }
+                .onKeyPress(.upArrow) { move(-1); return .handled }
+                .onKeyPress(.escape) { isPresented = false; return .handled }
+            Divider()
+            List(matches, id: \.self, selection: $selection) { path in
+                HStack {
+                    Text((path as NSString).lastPathComponent).fontWeight(.medium)
+                    Text((path as NSString).deletingLastPathComponent).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .tag(path)
+                .contentShape(Rectangle())
+                .onTapGesture { open(path) }
+            }
+            .listStyle(.plain)
+        }
+        .frame(width: 560, height: 380)
+        .onAppear { focused = true; selection = matches.first }
+    }
+
+    private func move(_ delta: Int) {
+        guard let current = selection.flatMap({ matches.firstIndex(of: $0) }) else { selection = matches.first; return }
+        selection = matches[max(0, min(matches.count - 1, current + delta))]
+    }
+
+    private func open(_ path: String?) {
+        guard let path else { return }
+        model.open(path)
+        isPresented = false
+    }
+}
+
+/// Asks before the window closes with unsaved files, and shows the usual dot in the close button.
+private struct WindowCloseGuard: NSViewRepresentable {
+    let model: EditorModel
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            guard let window = view.window else { return }
+            let proxy = CloseProxy(model: model, original: window.delegate)
+            context.coordinator.proxy = proxy
+            window.delegate = proxy
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        view.window?.isDocumentEdited = !model.dirtyTabs.isEmpty
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator { var proxy: CloseProxy? }
+}
+
+private final class CloseProxy: NSObject, NSWindowDelegate {
+    private let model: EditorModel
+    private weak var original: NSWindowDelegate?
+
+    init(model: EditorModel, original: NSWindowDelegate?) {
+        self.model = model
+        self.original = original
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || (original?.responds(to: selector) ?? false)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? { original }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        let dirty = MainActor.assumeIsolated { model.dirtyTabs.count }
+        guard dirty > 0 else { return true }
+        let alert = NSAlert()
+        alert.messageText = "You have unsaved changes"
+        alert.informativeText = "\(dirty) file\(dirty == 1 ? " has" : "s have") changes that haven’t been saved."
+        alert.addButton(withTitle: "Save All")
+        alert.addButton(withTitle: "Don’t Save")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let model = self.model
+            Task { @MainActor in
+                await model.saveAll()
+                sender.close()
+            }
+            return false
+        case .alertSecondButtonReturn: return true
+        default: return false
+        }
+    }
+}
+
+private struct RowHighlight: ViewModifier {
+    let selected: Bool
+    let fill: Color
+    var capsule = false
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: capsule ? 13 : 10, style: .continuous)
+        content
+            .background(selected ? fill : (hovering ? Color.primary.opacity(0.055) : .clear), in: shape)
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct EditorPanel: ViewModifier {
+    let fill: Color?
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let light = scheme == .light
+        let shape = RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous)
+        let base = fill ?? (light ? Color(nsColor: .textBackgroundColor) : Color(red: 0.118, green: 0.122, blue: 0.149))
+        content
+            .background {
+                shape.fill(base).shadow(color: .black.opacity(light ? 0.09 : 0.35), radius: light ? 14 : 16, y: light ? 5 : 6)
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(light ? 0.11 : 0.12), lineWidth: 1))
+    }
+}
+
+private extension View {
+    func editorPanel(fill: Color?) -> some View { modifier(EditorPanel(fill: fill)) }
+}
+
+#if DEBUG
+private struct SnapshotProbe: NSViewRepresentable {
+    let model: EditorModel
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let env = ProcessInfo.processInfo.environment
+        guard let output = env["GITWOLF_EDITOR_SNAPSHOT"] else { return view }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            if let file = env["GITWOLF_EDITOR_FILE"] { model.open(file) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            guard let content = view.window?.contentView?.superview ?? view.window?.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { exit(1) }
+            content.cacheDisplay(in: content.bounds, to: rep)
+            let web = model.host.webView
+            web.takeSnapshot(with: nil) { image, _ in
+                let size = content.bounds.size
+                let canvas = NSImage(size: size)
+                canvas.lockFocus()
+                NSColor(white: 0.1, alpha: 1).setFill()
+                NSRect(origin: .zero, size: size).fill()
+                NSImage(cgImage: rep.cgImage!, size: size).draw(in: NSRect(origin: .zero, size: size))
+                if let image, web.window != nil {
+                    var frame = web.convert(web.bounds, to: content)
+                    if content.isFlipped { frame.origin.y = size.height - frame.maxY }
+                    image.draw(in: frame)
+                }
+                canvas.unlockFocus()
+                if let tiff = canvas.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: output))
+                }
+                exit(0)
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+#endif

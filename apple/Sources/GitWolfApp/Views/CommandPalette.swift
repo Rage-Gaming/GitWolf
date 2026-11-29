@@ -3,6 +3,7 @@ import SwiftUI
 
 /// ⌘K: jump between repositories and branches, or run common actions.
 struct CommandPalette: View {
+    @Environment(\.openWindow) private var openWindow
     let workspace: Workspace
     @State private var query = ""
     @State private var index = 0
@@ -33,6 +34,7 @@ struct CommandPalette: View {
                 Item(id: "push", title: "Push", subtitle: "Repository action", icon: "arrow.up") { s.push() },
                 Item(id: "finder", title: "Show in Finder", subtitle: "Repository action", icon: "folder") { s.openInFinder() },
                 Item(id: "terminal", title: "Open in Terminal", subtitle: "Repository action", icon: "terminal") { s.openInTerminal() },
+                Item(id: "gitwolf-editor", title: "Open in GitWolf Editor", subtitle: "Repository action", icon: "curlybraces") { openWindow(id: "editor", value: s.id) },
                 Item(id: "editor", title: "Open in \(CustomActionStore.editorApp)", subtitle: "Repository action", icon: "chevron.left.forwardslash.chevron.right") { s.openInEditor() },
                 Item(id: "newbranch", title: "New Branch…", subtitle: "Repository action", icon: "plus") { s.sheet = .newBranch(from: nil) },
                 Item(id: "history", title: "Show History", subtitle: "View", icon: "clock.arrow.circlepath") { s.mode = .history },
