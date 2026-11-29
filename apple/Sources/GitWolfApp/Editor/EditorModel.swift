@@ -57,6 +57,7 @@ final class EditorModel {
     private var searchTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     let host = MonacoHost()
+    let gitPanel: GitPanelModel
     var languages: [String: String] = [:]
     var cursor = (line: 1, column: 1)
     var quickOpenRequested = false
@@ -97,6 +98,8 @@ final class EditorModel {
     init(root: URL) {
         self.root = root
         git = GitRunner(workingDirectory: root)
+        gitPanel = GitPanelModel(root: root)
+        gitPanel.didChange = { [weak self] in Task { await self?.refreshOnActivate() } }
         host.onDirty = { [weak self] path, dirty in self?.markDirty(path, dirty) }
         host.onSave = { [weak self] path in Task { await self?.save(path) } }
         host.onSaveAll = { [weak self] in Task { await self?.saveAll() } }
@@ -123,12 +126,14 @@ final class EditorModel {
             tree = Self.buildTree(files)
         }
         if let changed { status = Self.parseStatus(changed) }
+        await gitPanel.refresh()
     }
 
     func refreshStatus() async {
         if let data = try? await git.run(["status", "--porcelain", "-z", "-uall"], readOnly: true) {
             status = Self.parseStatus(data)
         }
+        await gitPanel.refresh()
     }
 
     func refreshOnActivate() async {

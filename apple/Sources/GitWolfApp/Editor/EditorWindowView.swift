@@ -8,14 +8,23 @@ struct EditorWindowView: View {
     @State private var quickOpen = false
     @State private var showWelcome = !EditorSettings.shared.welcomed
     @State private var closing: String?
+    @State private var activity = Activity.files
     @FocusState private var searchFocused: Bool
 
-    init(root: URL) { _model = State(initialValue: EditorModel(root: root)) }
+    enum Activity: String, CaseIterable { case files, search, git }
+
+    init(root: URL) {
+        _model = State(initialValue: EditorModel(root: root))
+        #if DEBUG
+        if let name = ProcessInfo.processInfo.environment["GITWOLF_EDITOR_ACTIVITY"], let value = Activity(rawValue: name) { _activity = State(initialValue: value) }
+        #endif
+    }
 
     var body: some View {
         VStack(spacing: 8) {
             topBar
             HStack(spacing: 8) {
+                activityBar.frame(width: 48).editorPanel(fill: sidebarFill)
                 sidebar.frame(width: 260).editorPanel(fill: sidebarFill)
                 VStack(spacing: 0) {
                     tabBar
@@ -42,7 +51,7 @@ struct EditorWindowView: View {
         .task { await model.reload() }
         .focusedSceneValue(\.editor, model)
         .onChange(of: model.settingsRequested) { _, value in if value { showWelcome = true; model.settingsRequested = false } }
-        .onChange(of: model.searchRequested) { _, value in if value { searchFocused = true; model.searchRequested = false } }
+        .onChange(of: model.searchRequested) { _, value in if value { activity = .search; DispatchQueue.main.async { searchFocused = true }; model.searchRequested = false } }
         .onChange(of: model.quickOpenRequested) { _, value in if value { quickOpen = true; model.quickOpenRequested = false } }
         .onChange(of: model.requestClose) { _, path in if let path { requestClose(path); model.requestClose = nil } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -108,32 +117,68 @@ struct EditorWindowView: View {
 
     // MARK: Sidebar
 
+    private var activityBar: some View {
+        VStack(spacing: 6) {
+            activityButton(.files, "doc.on.doc", "Files")
+            activityButton(.search, "magnifyingglass", "Search")
+            activityButton(.git, "arrow.triangle.branch", "Source Control", badge: model.gitPanel.badge)
+            Spacer()
+        }
+        .padding(.top, 10)
+    }
+
+    private func activityButton(_ value: Activity, _ icon: String, _ help: String, badge: Int = 0) -> some View {
+        let on = activity == value
+        return Button { activity = value; if value == .search { DispatchQueue.main.async { searchFocused = true } } } label: {
+            Image(systemName: icon).font(.system(size: 15, weight: .medium))
+                .foregroundStyle(on ? Theme.brand : .secondary)
+                .frame(width: 36, height: 36)
+                .modifier(RowHighlight(selected: on, fill: accentFill))
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 {
+                        Text(badge > 99 ? "99+" : "\(badge)").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                            .padding(.horizontal, 4).frame(minWidth: 15, minHeight: 15)
+                            .background(Theme.brand, in: Capsule()).offset(x: 3, y: -3)
+                    }
+                }
+        }
+        .buttonStyle(.plain).help(help)
+    }
+
     private var sidebar: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search in files", text: $model.query)
-                    .textFieldStyle(.plain)
-                    .focused($searchFocused)
-                    .onChange(of: model.query) { _, value in model.search(value) }
-                if !model.query.isEmpty {
-                    Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 12).frame(height: 32)
-            .background(Color.primary.opacity(0.06), in: Capsule())
-            .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 6)
-            if model.query.trimmingCharacters(in: .whitespaces).count < 2 {
+            switch activity {
+            case .files:
                 HStack(spacing: 6) {
                     Text("FILES").font(.system(size: 10.5, weight: .semibold)).tracking(0.6).foregroundStyle(.secondary)
                     Text("\(model.files.count)").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 1).background(Color.primary.opacity(0.08), in: Capsule())
                     Spacer()
                 }
-                .padding(.horizontal, 16).padding(.bottom, 4)
+                .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
+                fileTree
+            case .search:
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search in files", text: $model.query)
+                        .textFieldStyle(.plain)
+                        .focused($searchFocused)
+                        .onChange(of: model.query) { _, value in model.search(value) }
+                    if !model.query.isEmpty {
+                        Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 12).frame(height: 32)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+                .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 6)
+                if model.query.trimmingCharacters(in: .whitespaces).count >= 2 { searchResults } else {
+                    Text("Type at least two characters").font(.system(size: 12)).foregroundStyle(.secondary).padding(16)
+                    Spacer()
+                }
+            case .git:
+                GitPanelView(panel: model.gitPanel) { model.open($0) }
             }
-            if model.query.trimmingCharacters(in: .whitespaces).count >= 2 { searchResults } else { fileTree }
         }
     }
 
@@ -486,7 +531,7 @@ private final class CloseProxy: NSObject, NSWindowDelegate {
     }
 }
 
-private struct RowHighlight: ViewModifier {
+struct RowHighlight: ViewModifier {
     let selected: Bool
     let fill: Color
     var capsule = false
