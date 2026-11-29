@@ -42,7 +42,7 @@ struct EditorWindowView: View {
                     .padding(.trailing, Self.notchInset).padding(.top, (Self.notchHeight - Self.controlHeight) / 2)
             }
         }
-        .padding(8)
+        .padding(.horizontal, 8).padding(.bottom, 8).padding(.top, 2)
         .containerBackground(for: .window) {
             Color(nsColor: settings.theme.windowColor)
         }
