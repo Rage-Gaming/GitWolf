@@ -166,12 +166,18 @@ enum MainMenuTidier {
 
     static func tidy() {
         guard let main = NSApp.mainMenu else { return }
+        let appName = ideActive ? "GitWolf IDE" : "GitWolf"
+        if let appItem = main.items.first(where: { $0.title == "GitWolf" || $0.title == "GitWolf IDE" }) {
+            appItem.title = appName
+            appItem.submenu?.title = appName
+            for entry in appItem.submenu?.items ?? [] where entry.title.hasPrefix("About GitWolf") { entry.title = "About \(appName)" }
+        }
         for item in main.items.reversed() {
             guard let sub = item.submenu else { continue }
-            let hasContent = sub.items.contains { !$0.isSeparatorItem }
-            if !hasContent && item.title != "GitWolf" && !(ideActive && ["Selection", "Go", "View"].contains(item.title)) { main.removeItem(item); continue }
             let removable = ideActive ? ["Format"] : ["Edit", "View", "Format", "Window"]
-            if removable.contains(item.title) { main.removeItem(item); continue }
+            let unwanted = ["Edit", "View", "Format", "Window"].contains(item.title)
+            if unwanted { item.isHidden = removable.contains(item.title) }
+            if item.isHidden { continue }
             if ideActive, item.title == "File" || item.title == "Edit" {
                 let drop: Set<String> = ["Close", "Close All", "AutoFill", "Start Dictation…"]
                 for entry in sub.items where drop.contains(entry.title) { sub.removeItem(entry) }
@@ -317,7 +323,7 @@ struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
-            Button("About GitWolf") { AboutPanel.show() }
+            Button(editor == nil ? "About GitWolf" : "About GitWolf IDE") { AboutPanel.show(ide: editor != nil) }
             Button("Check for Updates…") { UpdateManager.checkForUpdates() }
         }
         CommandGroup(replacing: .appSettings) {
