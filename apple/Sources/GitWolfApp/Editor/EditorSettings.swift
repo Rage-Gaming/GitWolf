@@ -42,7 +42,7 @@ struct EditorTheme: Identifiable, Sendable {
         return NSAppearance(named: dark ? .darkAqua : .aqua)
     }
     var colorScheme: ColorScheme? { dark.map { $0 ? .dark : .light } }
-    var isDark: Bool { dark ?? (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) }
+    var isDark: Bool { dark ?? (NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) }
 
     static let all: [EditorTheme] = [
         EditorTheme(id: "system", name: "System", dark: nil, background: 0, foreground: 0, comment: 0, string: 0, number: 0, keyword: 0),

@@ -163,7 +163,7 @@ struct MonacoView: NSViewRepresentable {
 extension EditorTheme {
     private func hex(_ color: NSColor) -> String {
         var result = "000000"
-        (NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
+        NSAppearance.currentDrawing().performAsCurrentDrawingAppearance {
             if let rgb = color.usingColorSpace(.sRGB) {
                 result = String(format: "%02X%02X%02X", Int(round(rgb.redComponent * 255)), Int(round(rgb.greenComponent * 255)),
                                 Int(round(rgb.blueComponent * 255)))
