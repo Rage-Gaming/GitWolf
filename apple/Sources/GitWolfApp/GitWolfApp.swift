@@ -1,6 +1,7 @@
 import AppKit
 import GitWolfCore
 import SwiftUI
+import WebKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Folders dropped on the Dock icon, `open -a GitWolf folder`, the `gitwolf` command and `gitwolf://open?path=` links.
@@ -104,7 +105,17 @@ enum MainMenuTidier {
     private static var pending = false
     private static var monitor: Any?
 
+    private static var ideActive: Bool {
+        (NSApp.mainWindow ?? NSApp.keyWindow)?.title.hasSuffix("GitWolf IDE") == true
+    }
+
     static func start() {
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in schedule() }
+        }
+        NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in tidy() }
+        }
         NotificationCenter.default.addObserver(forName: NSMenu.didAddItemNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in schedule() }
         }
@@ -112,6 +123,7 @@ enum MainMenuTidier {
         // focused text field ourselves.
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if let responder = NSApp.keyWindow?.firstResponder, String(describing: type(of: responder)).hasPrefix("WK") { return event }
             guard flags.contains(.command), !flags.contains(.option), !flags.contains(.control),
                   let key = event.charactersIgnoringModifiers?.lowercased() else { return event }
             let selector: Selector?
@@ -139,6 +151,7 @@ enum MainMenuTidier {
             pending = false
             tidy()
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { tidy() }
     }
 
     /// Removes leading, trailing and doubled separators left behind by deleted items.
@@ -153,11 +166,22 @@ enum MainMenuTidier {
 
     static func tidy() {
         guard let main = NSApp.mainMenu else { return }
+        let appName = ideActive ? "GitWolf IDE" : "GitWolf"
+        if let appItem = main.items.first(where: { $0.title == "GitWolf" || $0.title == "GitWolf IDE" }) {
+            appItem.title = appName
+            appItem.submenu?.title = appName
+            for entry in appItem.submenu?.items ?? [] where entry.title.hasPrefix("About GitWolf") { entry.title = "About \(appName)" }
+        }
         for item in main.items.reversed() {
             guard let sub = item.submenu else { continue }
-            let hasContent = sub.items.contains { !$0.isSeparatorItem }
-            if !hasContent && item.title != "GitWolf" { main.removeItem(item); continue }
-            if ["Edit", "View", "Format", "Window"].contains(item.title) { main.removeItem(item); continue }
+            let removable = ideActive ? ["Format"] : ["Edit", "View", "Format", "Window"]
+            let unwanted = ["Edit", "View", "Format", "Window"].contains(item.title)
+            if unwanted { item.isHidden = removable.contains(item.title) }
+            if item.isHidden { continue }
+            if ideActive, item.title == "File" || item.title == "Edit" {
+                let drop: Set<String> = ["Close", "Close All", "AutoFill", "Start Dictation…"]
+                for entry in sub.items where drop.contains(entry.title) { sub.removeItem(entry) }
+            }
             collapseSeparators(in: sub)
         }
     }
@@ -180,6 +204,11 @@ struct GitWolfApp: App {
 
         // A regular window (not the `Settings` scene) so it gets the same hidden-title-bar chrome
         // as the main window; the Settings scene re-applies its own opaque title bar.
+        WindowGroup("Editor", id: "editor", for: String.self) { $path in
+            if let path { EditorWindowView(root: URL(fileURLWithPath: path, isDirectory: true)).modifier(AppearanceModifier()) }
+        }
+        .defaultSize(width: 1180, height: 760)
+
         Window("Contributors", id: "contributors") { ContributorsView().modifier(AppearanceModifier()) }
             .windowResizability(.contentSize)
             .defaultPosition(.center)
@@ -211,6 +240,7 @@ struct AppearanceModifier: ViewModifier {
 
 struct RootView: View {
     @State private var workspace = Workspace()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(spacing: 0) {
@@ -224,6 +254,14 @@ struct RootView: View {
             }
         }
         .frame(minWidth: 1080, minHeight: 640)
+        #if DEBUG
+        .task {
+            guard let repo = ProcessInfo.processInfo.environment["GITWOLF_EDITOR"] else { return }
+            try? await Task.sleep(for: .seconds(1))
+            await workspace.openAsync(URL(fileURLWithPath: repo))
+            if let id = workspace.selected?.id { openWindow(id: "editor", value: id) }
+        }
+        #endif
         .containerBackground(for: .window) { WindowBackdrop() }
         .overlay { if workspace.showPalette { CommandPalette(workspace: workspace) } }
         // The appearance modifier rebuilds its content when the accent changes, so it sits below the sheet:
@@ -274,22 +312,22 @@ struct UnusedSystemMenus: Commands {
         CommandGroup(replacing: .systemServices) {}
         CommandGroup(replacing: .appVisibility) {}
         CommandGroup(replacing: .toolbar) {}
-        CommandGroup(replacing: .sidebar) {}
         CommandGroup(replacing: .textFormatting) {}
     }
 }
 
 struct AppCommands: Commands {
     @FocusedValue(\.workspace) private var workspace
+    @FocusedValue(\.editor) private var editor
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
-            Button("About GitWolf") { AboutPanel.show() }
+            Button(editor == nil ? "About GitWolf" : "About GitWolf IDE") { AboutPanel.show(ide: editor != nil) }
             Button("Check for Updates…") { UpdateManager.checkForUpdates() }
         }
         CommandGroup(replacing: .appSettings) {
-            Button("Settings…") { openWindow(id: "settings") }
+            Button("Settings…") { if let editor { editor.settingsRequested = true } else { openWindow(id: "settings") } }
                 .keyboardShortcut(",")
         }
         UnusedSystemMenus()
@@ -299,6 +337,18 @@ struct AppCommands: Commands {
             Link("Report an Issue", destination: URL(string: "https://github.com/ipuppyyt/GitWolf/issues")!)
         }
         CommandGroup(replacing: .newItem) {
+            if let editor {
+                Button("Go to File…") { editor.quickOpenRequested = true }.keyboardShortcut("p")
+                Divider()
+                Button("Save") { editor.saveCurrent() }.keyboardShortcut("s")
+                    .disabled(editor.current == nil)
+                Button("Save All") { Task { await editor.saveAll() } }.keyboardShortcut("s", modifiers: [.command, .option])
+                    .disabled(editor.dirtyTabs.isEmpty)
+                Divider()
+                Button("Close Tab") { editor.closeCurrent() }.keyboardShortcut("w")
+                    .disabled(editor.current == nil)
+                Button("Close Window") { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut("w", modifiers: [.command, .shift])
+            } else {
             Button("Open Repository…") { workspace?.openPanel() }
                 .keyboardShortcut("o")
             Button("Clone Repository…") { workspace?.sheet = .clone }
@@ -316,7 +366,68 @@ struct AppCommands: Commands {
             Button("Close Repository") { if let s = workspace?.selected { workspace?.close(s) } }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
                 .disabled(workspace?.selected == nil)
+            }
         }
+        if let editor {
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo") { editor.command("undo") }.keyboardShortcut("z")
+                Button("Redo") { editor.command("redo") }.keyboardShortcut("z", modifiers: [.command, .shift])
+            }
+            CommandGroup(replacing: .pasteboard) {
+                Button("Cut") { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) }.keyboardShortcut("x")
+                Button("Copy") { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) }.keyboardShortcut("c")
+                Button("Paste") { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) }.keyboardShortcut("v")
+                Button("Select All") { editor.command("editor.action.selectAll") }.keyboardShortcut("a")
+            }
+            CommandGroup(replacing: .textEditing) {
+                Divider()
+                Button("Find…") { editor.openFind(replace: false) }.keyboardShortcut("f")
+                Button("Find Next") { editor.command("editor.action.nextMatchFindAction") }.keyboardShortcut("g")
+                Button("Find Previous") { editor.command("editor.action.previousMatchFindAction") }.keyboardShortcut("g", modifiers: [.command, .shift])
+                Button("Replace…") { editor.openFind(replace: true) }.keyboardShortcut("f", modifiers: [.command, .option])
+                Button("Search in Files") { editor.searchRequested = true }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Divider()
+                Button("Toggle Line Comment") { editor.command("editor.action.commentLine") }.keyboardShortcut("/")
+                Button("Format Document") { editor.command("editor.action.formatDocument") }.keyboardShortcut("f", modifiers: [.option, .shift])
+            }
+            CommandMenu("Selection") {
+                Button("Expand Selection") { editor.command("editor.action.smartSelect.expand") }.keyboardShortcut(.rightArrow, modifiers: [.control, .shift])
+                Button("Shrink Selection") { editor.command("editor.action.smartSelect.shrink") }.keyboardShortcut(.leftArrow, modifiers: [.control, .shift])
+                Divider()
+                Button("Add Next Occurrence") { editor.command("editor.action.addSelectionToNextFindMatch") }.keyboardShortcut("d")
+                Button("Select All Occurrences") { editor.command("editor.action.selectHighlights") }.keyboardShortcut("l", modifiers: [.command, .shift])
+                Button("Add Cursor Above") { editor.command("editor.action.insertCursorAbove") }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                Button("Add Cursor Below") { editor.command("editor.action.insertCursorBelow") }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                Divider()
+                Button("Move Line Up") { editor.command("editor.action.moveLinesUpAction") }.keyboardShortcut(.upArrow, modifiers: .option)
+                Button("Move Line Down") { editor.command("editor.action.moveLinesDownAction") }.keyboardShortcut(.downArrow, modifiers: .option)
+                Button("Duplicate Line") { editor.command("editor.action.copyLinesDownAction") }.keyboardShortcut(.downArrow, modifiers: [.option, .shift])
+                Button("Delete Line") { editor.command("editor.action.deleteLines") }.keyboardShortcut("k", modifiers: [.command, .shift])
+                Divider()
+                Button("Indent") { editor.command("editor.action.indentLines") }.keyboardShortcut("]")
+                Button("Outdent") { editor.command("editor.action.outdentLines") }.keyboardShortcut("[")
+            }
+            CommandGroup(replacing: .sidebar) {
+                Button("Command Palette…") { editor.command("editor.action.quickCommand") }.keyboardShortcut("p", modifiers: [.command, .shift])
+                Divider()
+                Button("Toggle Preview") { editor.togglePreview() }.keyboardShortcut("v", modifiers: [.command, .shift])
+                    .disabled(editor.current?.hasPreview != true)
+                Button("Toggle Word Wrap") { EditorSettings.shared.wordWrap.toggle() }.keyboardShortcut("z", modifiers: .option)
+                Divider()
+                Button("Zoom In") { EditorSettings.shared.fontSize = min(24, EditorSettings.shared.fontSize + 1) }.keyboardShortcut("=")
+                Button("Zoom Out") { EditorSettings.shared.fontSize = max(10, EditorSettings.shared.fontSize - 1) }.keyboardShortcut("-")
+                Button("Reset Zoom") { EditorSettings.shared.fontSize = 13 }.keyboardShortcut("0")
+            }
+            CommandMenu("Go") {
+                Button("Go to File…") { editor.quickOpenRequested = true }.keyboardShortcut("p")
+                Button("Go to Line…") { editor.command("editor.action.gotoLine") }.keyboardShortcut("g", modifiers: .control)
+                Button("Go to Symbol…") { editor.command("editor.action.quickOutline") }.keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("Go to Definition") { editor.command("editor.action.revealDefinition") }.keyboardShortcut(.init("\u{F70F}"), modifiers: [])
+                Divider()
+                Button("Next Tab") { editor.selectTab(offset: 1) }.keyboardShortcut("]", modifiers: [.command, .shift])
+                Button("Previous Tab") { editor.selectTab(offset: -1) }.keyboardShortcut("[", modifiers: [.command, .shift])
+            }
+        } else {
         CommandMenu("Hosting") {
             Button("Pull Requests Across Repositories…") { workspace?.sheet = .pullRequests }
                 .keyboardShortcut("p", modifiers: [.command, .option])
@@ -375,6 +486,8 @@ struct AppCommands: Commands {
                 .keyboardShortcut("r", modifiers: [.command, .shift, .option]).disabled(workspace?.selected == nil)
             Button("Open in Terminal") { workspace?.selected?.openInTerminal() }
                 .keyboardShortcut("t", modifiers: [.command, .option]).disabled(workspace?.selected == nil)
+            Button("Open in GitWolf Editor") { workspace?.selected.map { openWindow(id: "editor", value: $0.id) } }
+                .keyboardShortcut("e", modifiers: [.command, .option, .shift]).disabled(workspace?.selected == nil)
             Button("Open in \(CustomActionStore.editorApp)") { workspace?.selected?.openInEditor() }
                 .keyboardShortcut("e", modifiers: [.command, .option]).disabled(workspace?.selected == nil)
             Menu("Custom Actions") {
@@ -399,6 +512,7 @@ struct AppCommands: Commands {
             if let store = workspace?.selected, store.supports(.issue) {
                 Button("Show Issues") { store.mode = .issues }
             }
+        }
         }
     }
 }

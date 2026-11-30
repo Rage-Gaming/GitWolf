@@ -8,3 +8,5 @@ xcuserdata/
 .claude/settings.local.json
 build/signing/
 .build-appstore/
+
+apple/Resources/monaco/vs/

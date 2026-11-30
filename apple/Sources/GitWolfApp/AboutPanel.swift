@@ -5,15 +5,15 @@ import AppKit
 enum AboutPanel {
     static let repository = URL(string: "https://github.com/ipuppyyt/GitWolf")!
 
-    static func show() {
+    static func show(ide: Bool = false) {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         let build = info?["CFBundleVersion"] as? String ?? version
         var options: [NSApplication.AboutPanelOptionKey: Any] = [
-            .applicationName: "GitWolf",
+            .applicationName: ide ? "GitWolf IDE" : "GitWolf",
             .applicationVersion: version,
             .version: build,
-            .credits: credits(),
+            .credits: credits(ide: ide),
         ]
         if let icon = BrandArt.icon { options[.applicationIcon] = icon }
         // The copyright line comes from Info.plist in a packaged app; a development build has none.
@@ -22,14 +22,14 @@ enum AboutPanel {
         NSApp.orderFrontStandardAboutPanel(options: options)
     }
 
-    private static func credits() -> NSAttributedString {
+    private static func credits(ide: Bool) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.paragraphSpacing = 4
         let base: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph,
         ]
-        let text = NSMutableAttributedString(string: "A fast, clean, native Git client.\nFree and open source under the MIT licence.\n", attributes: base)
+        let text = NSMutableAttributedString(string: (ide ? "A fast, native code editor.\nPart of GitWolf. Free and open source under the MIT licence.\n" : "A fast, clean, native Git client.\nFree and open source under the MIT licence.\n"), attributes: base)
         let links: [(String, String)] = [
             ("GitHub", repository.absoluteString),
             ("Documentation", repository.appendingPathComponent("tree/main/docs").absoluteString),
